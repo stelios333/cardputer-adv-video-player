@@ -430,6 +430,7 @@ static bool playFile(const char *path) {
       }
       if (r == 0) continue;  // SPS/PPS/SEI etc. produce no picture
     }
+    if (nalType != 1 && nalType != 5) continue; 
     if (nalType == 5) recordKeyframe(haveGroup ? groupOff : thisOff, frames);
     haveGroup = false;
     if (!fast_forward) {
