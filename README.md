@@ -21,9 +21,14 @@ Due to the significant resource constraints, particularly the lack of PSRAM I've
 * Fixed 240x135 video/screen resolution.
 * Basic file picker.
 * Raw low-quality mono pcm audio synced to the video.  There is not enough memory for mp3/aac decoding.
-* (Glitchy) Fast forward (press and hold f).
+* (now less glitchy) Fast forward (press and hold right arrow).
+* Rewind (press and hold left arrow)
 * Pause (press p).
-* Volume adjustment (fn + up/down arrow).
+* Volume adjustment (up/down arrow).
+
+## Known bugs
+Expect glitchy behavior when fast-forwarding or rewinding too much. Common issues include permanent audio desync, not being able to rewind past a certain point and 
+crashes/reboots.
 
 ## Performance
 Most video files should reach 30fps as long as they can be read fast enough from the micro SD and they are encoded with the command above. Some may crash during playback if they their NALs don't fit in the buffer or the decoder tries to allocate too much heap memory. I don't think there is a way to completely resolve this as I've already implemented a lot of tricks to save as much ram as possible.

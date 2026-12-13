@@ -66,8 +66,13 @@ static size_t nalLen = 0;   // valid bytes in nalBuf
 static size_t nalPos = 0;   // bytes of the previously returned NAL (dropped on next call)
 static bool nalEof = false;
 static bool nalOverflow = false;
+static uint32_t nalBase = 0;    // file offset of nalBuf[0]
+static uint32_t nalOffset = 0;
 static File vidFile;
 
+// Rewind
+#define REWIND_STEP_MS 200    // time each keyframe stays on screen while rewinding
+#define MAX_KEYFRAMES 512    // keyframe index size (4 KB)
 
 PcmPlayer pcm_player;
 #define DEFAULT_VOL 0.0f
@@ -106,7 +111,8 @@ static int findStartCode(const uint8_t *d, size_t n, size_t from) {
   return -1;
 }
 
-static void nalReset() {
+static void nalReset(uint32_t base = 0) {
+  nalBase = base;
   nalLen = nalPos = 0;
   nalEof = false;
   nalOverflow = false;
@@ -117,6 +123,7 @@ static bool nextNal(uint8_t *&p, size_t &n) {
   if (nalPos > 0) {
     memmove(nalBuf, nalBuf + nalPos, nalLen - nalPos);
     nalLen -= nalPos;
+    nalBase += nalPos;
     nalPos = 0;
   }
   for (;;) {
@@ -124,6 +131,7 @@ static bool nextNal(uint8_t *&p, size_t &n) {
     if (first > 0) {  // skip leading junk
       memmove(nalBuf, nalBuf + first, nalLen - first);
       nalLen -= first;
+      nalBase += first;
     }
     if (first >= 0) {
       int next = (nalLen > 3) ? findStartCode(nalBuf, nalLen, 3) : -1;
@@ -133,6 +141,7 @@ static bool nextNal(uint8_t *&p, size_t &n) {
         p = nalBuf;
         n = end;
         nalPos = next;
+        nalOffset = nalBase;
         return true;
       }
     }
@@ -143,6 +152,7 @@ static bool nextNal(uint8_t *&p, size_t &n) {
       p = nalBuf;
       n = end;
       nalPos = nalLen;
+      nalOffset = nalBase;
       return true;
     }
     if (nalLen >= NAL_BUF_SIZE) {  // single NAL larger than the buffer
@@ -154,6 +164,24 @@ static bool nextNal(uint8_t *&p, size_t &n) {
     if (r == 0) nalEof = true;
     else nalLen += r;
   }
+}
+
+static uint32_t keyOff[MAX_KEYFRAMES]; 
+static uint32_t keyFrames[MAX_KEYFRAMES]; 
+static int keyCount = 0;
+
+
+// Records a keyframe seen during forward playback (or re-seen after a rewind).
+static void recordKeyframe(uint32_t startOff, uint32_t frameNo) {
+  if (keyCount > 0 && frameNo <= keyFrames[keyCount - 1]) return;  // already known (after a rewind)
+  if (keyCount >= MAX_KEYFRAMES) {
+    static bool warned = false;
+    if (!warned) { warned = true; Serial.println("Keyframe index full - cannot rewind past this point further"); }
+    return;
+  }
+  keyOff[keyCount] = startOff;
+  keyFrames[keyCount] = frameNo;
+  keyCount++;
 }
 
 
@@ -277,6 +305,27 @@ static int decodeNal(uint8_t *nal, size_t len) {
   return result;
 }
 
+// Seeks to a keyframe access unit, decodes it and shows it. Returns false on any error.
+static bool showKeyframeAt(uint32_t off) {
+  if (!vidFile.seek(off)) return false;
+  nalReset(off);
+  uint8_t *nal;
+  size_t n;
+  while (nextNal(nal, n)) {
+    int o = (nal[2] == 1) ? 3 : 4;
+    uint8_t t = nal[o] & 0x1F;
+    int r = decodeNal(nal, n);
+    if (r < 0) return false;
+    if (t == 5) {
+      if (r != 1) return false;
+      showFrame();
+      return true;
+    }
+    if (t == 1) return false;  // hit a P slice without finding the IDR
+  }
+  return false;
+}
+
 // --- Playback ---
 static bool playFile(const char *path) {
   vidFile = SD.open(path, FILE_READ);
@@ -303,11 +352,15 @@ static bool playFile(const char *path) {
   // Significantly reduces performance so we leave it off during playback and use __builtin_bswap16 instead.
   tft.startWrite();
   uint32_t frames = 0;
+  uint32_t shown = 0;
+  uint32_t groupOff = 0;
+  bool haveGroup = false;
   int64_t nextDeadline = micros();
   uint32_t t0 = micros();
   bool ok = true;
   bool paused = false;
   bool fast_forward = false;
+  keyCount = 0;
   uint8_t *nal;
   size_t nalSize;
   auto lAdjustVol = [&](float new_vol) {
@@ -321,6 +374,31 @@ static bool playFile(const char *path) {
   auto lSyncAudio = [&]() {
     pcm_player.seekMs((frames*FRAME_US)/1000);
   };
+  auto lPreviousKeyframe = [&]() {
+    uint32_t cur = frames ? frames - 1 : 0;
+    int idx = -1;
+    for (int i = keyCount - 1; i >= 0; i--) {
+      if (keyFrames[i] < cur) { idx = i; break; }
+    }
+    if (idx < 0) return;   // already at the start of the video
+    Serial.print("Going back to keyframe idx=");
+    Serial.print(idx);
+    Serial.print(" keyOff=");
+    Serial.print(keyOff[idx]);
+    Serial.print(" frame=");
+    Serial.println(keyFrames[idx]);
+
+    if (!showKeyframeAt(keyOff[idx])) {
+      Serial.println("Rewind: keyframe decode failed");
+      return;
+    }
+    frames = keyFrames[idx] + 1;
+
+  };
+  auto lDrawTimestamp = [&]() {
+    String timestamp = secondsToMinSec(static_cast<unsigned int>(frames*static_cast<float>(FRAME_US)/1000000.0f));
+    tft.drawString(timestamp, 9, 9);
+  };
   tft.setTextSize(2);
   tft.setTextColor(TFT_WHITESMOKE);
   keyboard.resetKeyStateChangedAll();
@@ -332,7 +410,14 @@ static bool playFile(const char *path) {
       Serial.printf("SPS: profile_idc=%u level_idc=%u (level %u.%u)\n",
                     nal[off + 1], nal[off + 3], nal[off + 3] / 10, nal[off + 3] % 10);
     }
-    if (!fast_forward||!(frames%30)) {
+    if (nalType == 7 && !haveGroup) {
+      groupOff = nalOffset;
+      haveGroup = true;
+    }
+
+    int32_t thisOff = nalOffset;
+
+    if (!fast_forward||nalType == 5) {
       int r = decodeNal(nal, nalSize);
     
       if (r < 0) {
@@ -345,8 +430,8 @@ static bool playFile(const char *path) {
       }
       if (r == 0) continue;  // SPS/PPS/SEI etc. produce no picture
     }
-    if (nalType != 1 && nalType != 5) continue;  // only show output of real slice NALs
-
+    if (nalType == 5) recordKeyframe(haveGroup ? groupOff : thisOff, frames);
+    haveGroup = false;
     if (!fast_forward) {
       // Pace to 30 fps
       nextDeadline += FRAME_US;
@@ -359,13 +444,16 @@ static bool playFile(const char *path) {
         nextDeadline = now;  // fell behind; resync instead of fast-forwarding
       }
 
-    } else {
-      String timestamp = secondsToMinSec(static_cast<unsigned int>(frames*static_cast<float>(FRAME_US)/1000000.0f));
-      tft.drawString(timestamp, 9, 9);
     }
+
     frames++;
-    if (!fast_forward||!(frames%30)) {
+   
+    if (!fast_forward||nalType == 5) {
+      shown++;
       showFrame();
+      if (fast_forward) {
+        lDrawTimestamp();
+      }
     }
     if (!fast_forward&&!(frames%120)) {
       if (abs(static_cast<int>((frames*FRAME_US)/1000 - pcm_player.positionMs())) > 200){
@@ -381,8 +469,9 @@ static bool playFile(const char *path) {
       } else if (keyboard.keyPressed(VP_KEY_PAUSE)) {
         paused = !paused;
         paused ? pcm_player.pause() : pcm_player.resume();
-      } else if (keyboard.getKey(VP_KEY_MOD)) {
-        if (keyboard.getKey(VP_KEY_VOL_DN)) {
+        fast_forward = 0;
+        
+      } else if (keyboard.getKey(VP_KEY_VOL_DN)) {
           if (pcm_player.volume() > 0.0f){
             lAdjustVol(pcm_player.volume()-AUDIO_VOL_STEP);
           }
@@ -391,6 +480,20 @@ static bool playFile(const char *path) {
             lAdjustVol(pcm_player.volume()+AUDIO_VOL_STEP);
           }
         }
+      
+      if(keyboard.keyPressed(VP_KEY_REWIND)) {
+        pcm_player.pause();
+        while (keyboard.getKey(VP_KEY_REWIND)) {
+          lPreviousKeyframe();
+          lDrawTimestamp();
+          if (paused) tft.drawString("PAUSED", 9, tft.height() - tft.fontHeight() - 9);
+          delay(REWIND_STEP_MS);
+          keyboard.updateKeyStatus();
+        }
+        if (!paused) {
+          pcm_player.resume();
+          lSyncAudio();
+        }
       }
       if(keyboard.keyChanged(VP_KEY_FASTFORWARD)) {
         if (keyboard.getKey(VP_KEY_FASTFORWARD))
@@ -398,7 +501,7 @@ static bool playFile(const char *path) {
           fast_forward = 1;
           pcm_player.pause();
         }
-        else
+        else if (!paused)
         {
           fast_forward = 0;
           pcm_player.resume();
@@ -421,7 +524,7 @@ static bool playFile(const char *path) {
   vidFile.close();  
   pcm_player.stop();
   float secs = (micros() - t0) / 1e6f;
-  Serial.printf("Done: %u frames, %.1f fps\n", (unsigned)frames, frames / secs);
+  Serial.printf("Done: %u frames, %.1f fps\n", (unsigned)shown, shown / secs);
   return ok;
 }
 

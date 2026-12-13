@@ -42,7 +42,7 @@ private:
     TwoWire* _Wire = nullptr; 
 
     // ---- I2S config ----
-    static constexpr i2s_port_t I2S_PORT = I2S_NUM_0;
+    static constexpr int I2S_PORT = I2S_NUM_0;
     uint32_t _sample_rate;
     i2s_chan_handle_t _txHandle = nullptr;
     i2s_slot_mode_t _slot_mode;

@@ -11,7 +11,8 @@ constexpr char VP_KEY_VOL_UP = ';';
 constexpr char VP_KEY_VOL_DN = '.';
 constexpr char VP_KEY_ESC = '`';
 constexpr char VP_KEY_PAUSE = 'p';
-constexpr char VP_KEY_FASTFORWARD = 'f';
+constexpr char VP_KEY_FASTFORWARD = '/';
+constexpr char VP_KEY_REWIND = ',';
 
 using VideoPlayerKeypad = CardputerAdvKeypad;
 extern VideoPlayerKeypad keyboard;
