@@ -326,6 +326,15 @@ static bool showKeyframeAt(uint32_t off) {
   return false;
 }
 
+static int getCurKeyframeIdx(uint32_t frames) {
+  uint32_t cur = frames ? frames - 1 : 0;
+  int idx = -1;
+  for (int i = keyCount - 1; i >= 0; i--) {
+    if (keyFrames[i] < cur) { idx = i; break; }
+  }
+  return idx;
+}
+
 // --- Playback ---
 static bool playFile(const char *path) {
   vidFile = SD.open(path, FILE_READ);
@@ -360,6 +369,8 @@ static bool playFile(const char *path) {
   bool ok = true;
   bool paused = false;
   bool fast_forward = false;
+  bool schedule_stop_ff = false;
+  int ff_start_keyframe = 0;
   keyCount = 0;
   uint8_t *nal;
   size_t nalSize;
@@ -375,11 +386,7 @@ static bool playFile(const char *path) {
     pcm_player.seekMs((frames*FRAME_US)/1000);
   };
   auto lPreviousKeyframe = [&]() {
-    uint32_t cur = frames ? frames - 1 : 0;
-    int idx = -1;
-    for (int i = keyCount - 1; i >= 0; i--) {
-      if (keyFrames[i] < cur) { idx = i; break; }
-    }
+    int idx = getCurKeyframeIdx(frames);
     if (idx < 0) return;   // already at the start of the video
     Serial.print("Going back to keyframe idx=");
     Serial.print(idx);
@@ -399,6 +406,14 @@ static bool playFile(const char *path) {
     String timestamp = secondsToMinSec(static_cast<unsigned int>(frames*static_cast<float>(FRAME_US)/1000000.0f));
     tft.drawString(timestamp, 9, 9);
   };
+  
+  auto lStopFastForward = [&]() 
+  {
+    fast_forward = 0;
+    pcm_player.resume();
+    lSyncAudio();
+  };
+
   tft.setTextSize(2);
   tft.setTextColor(TFT_WHITESMOKE);
   keyboard.resetKeyStateChangedAll();
@@ -462,27 +477,38 @@ static bool playFile(const char *path) {
         lSyncAudio(); 
       }
     }
-    
+    if (schedule_stop_ff && fast_forward) {
+      if (nalType == 5) {
+        schedule_stop_ff = false;
+        lStopFastForward();
+      } else {
+        continue;
+      }
+    } 
     do {
       keyboard.updateKeyStatus();
       if (keyboard.getKey(VP_KEY_ESC)) {
         goto exit_video;
-      } else if (keyboard.keyPressed(VP_KEY_PAUSE)) {
+
+      } 
+      else if (keyboard.keyPressed(VP_KEY_PAUSE)) {
         paused = !paused;
         paused ? pcm_player.pause() : pcm_player.resume();
         fast_forward = 0;
-        
-      } else if (keyboard.getKey(VP_KEY_VOL_DN)) {
+        if (paused) tft.drawString("PAUSED", 9, tft.height() - tft.fontHeight() - 9);
+
+      } 
+      else if (keyboard.getKey(VP_KEY_VOL_DN)) {
           if (pcm_player.volume() > 0.0f){
             lAdjustVol(pcm_player.volume()-AUDIO_VOL_STEP);
           }
-        } else if (keyboard.getKey(VP_KEY_VOL_UP)) {
-          if (pcm_player.volume() < 1.0f){
-            lAdjustVol(pcm_player.volume()+AUDIO_VOL_STEP);
-          }
+      } 
+      else if (keyboard.getKey(VP_KEY_VOL_UP)) {
+        if (pcm_player.volume() < 1.0f){
+          lAdjustVol(pcm_player.volume()+AUDIO_VOL_STEP);
         }
-      
-      if(keyboard.keyPressed(VP_KEY_REWIND)) {
+      }
+      else if(keyboard.keyPressed(VP_KEY_REWIND)) {
         pcm_player.pause();
         while (keyboard.getKey(VP_KEY_REWIND)) {
           lPreviousKeyframe();
@@ -496,17 +522,21 @@ static bool playFile(const char *path) {
           lSyncAudio();
         }
       }
-      if(keyboard.keyChanged(VP_KEY_FASTFORWARD)) {
+      else if (keyboard.keyChanged(VP_KEY_FASTFORWARD)) {
         if (keyboard.getKey(VP_KEY_FASTFORWARD))
         {
           fast_forward = 1;
+          ff_start_keyframe = getCurKeyframeIdx(frames);
           pcm_player.pause();
         }
-        else if (!paused)
+        else if (!paused) 
         {
-          fast_forward = 0;
-          pcm_player.resume();
-          lSyncAudio();
+          if (ff_start_keyframe == getCurKeyframeIdx(frames)) {
+            schedule_stop_ff = true;
+          } else {
+            lPreviousKeyframe();
+            lStopFastForward();
+          }
         }
       }
 

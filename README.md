@@ -33,5 +33,13 @@ crashes/reboots.
 ## Performance
 Most video files should reach 30fps as long as they can be read fast enough from the micro SD and they are encoded with the command above. Some may crash during playback if they their NALs don't fit in the buffer or the decoder tries to allocate too much heap memory. I don't think there is a way to completely resolve this as I've already implemented a lot of tricks to save as much ram as possible.
 
+## Support This Project
+If you find this project helpful, consider supporting it with cryptocurrency:
+| | |
+|---|---|
+| **Bitcoin (BTC)** | `bc1qsq7kfs7w2j4de52807awzp0juqg7e3x6y9lwes` |
+| **Ethereum (ETH)** | `0xc5707465ABeec5Fe0886ce7D295949104cE44B9b` |
+| **Solana (SOL)** | `CHjduKqcPG1RHz7gMpAR18fwH7VQB2qRyRbovqwgdyk2` |
+
 ## License
 GPLv3
