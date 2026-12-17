@@ -10,7 +10,7 @@ CardputerAdvKeypad::~CardputerAdvKeypad()
 
 void CardputerAdvKeypad::updateKeyStatus()
 {
-    while (TCA8418_event)
+    while (TCA8418_event || digitalRead(KEYPAD_INT) == LOW)
     {
         KeypadEvent event = CardputerAdvKeypad::HandleKeypadInput();
         char key = CARDPUTER_KEYMAP[event.col][event.row].value_first;
